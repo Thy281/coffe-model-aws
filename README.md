@@ -1,0 +1,1 @@
+# coffe-model-aws
