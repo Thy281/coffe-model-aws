@@ -1,0 +1,13 @@
+.venv/
+.ruff_cache/
+.vscode/
+.python-version
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.env
+.env.*
+!.env.example
+mlruns/
+mlartifacts/
+mlflow.db
