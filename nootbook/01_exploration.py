@@ -1,3 +1,4 @@
+# %%
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -181,3 +182,5 @@ else:
         ylabel="País",
     )
     mostrar_grafico(fig, "07_gramas_cafe_mes")
+
+# %%
