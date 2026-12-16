@@ -7,6 +7,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 INPUT_PATH = PROJECT_ROOT / "data" / "silver" / "coffe.parquet"
 OUTPUT_PATH = PROJECT_ROOT / "data" / "gold" / "ABT.parquet"
+TARGET = "Sleep_Hours"
 
 def load_silver():
     df = pd.read_parquet(INPUT_PATH)
@@ -22,8 +23,6 @@ def load_silver():
 
 def select_features(df):
     df = df.copy()
-
-    target = 'Sleep_Hours'
 
     features = [
         "Age",
@@ -42,12 +41,12 @@ def select_features(df):
         "Alcohol_Consumption",
     ]
 
-    expected_columns = features + [target]
+    expected_columns = features + [TARGET]
     missing_columns = [col for col in expected_columns if col not in df.columns]
     if missing_columns:
         raise ValueError(f"Colunas esperadas ausentes na ABT: {', '.join(missing_columns)}")
 
-    df = df[expected_columns].drop(columns=[target])
+    df = df[expected_columns]
     print("Dimensões das features:", df.shape)
     return df
 
