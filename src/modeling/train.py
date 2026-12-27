@@ -1,6 +1,7 @@
 # %%
 
 from pathlib import Path
+from time import perf_counter
 import sys
 
 CURRENT_PATH = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
@@ -15,6 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import mlflow
 import mlflow.sklearn
 from mlflow.models import infer_signature
+from sklearn.base import clone
 from sklearn.metrics import (
     mean_absolute_error,
     r2_score,
@@ -63,15 +65,25 @@ def train_models(
     mlflow.set_experiment(experiment_name)
 
     models = get_models()
+    grid_models = {
+        f"{name}_Grid": {
+            "model": clone(config["model"]),
+            "params_grid": config["params"],
+            "model_name": name,
+        }
+        for name, config in models.items()
+        if "params" in config
+    }
+    models.update(grid_models)
     results = {}
 
     for name, config in models.items():
-        run_name = f"{name}"
         use_grid = "params_grid" in config
+        run_name = name if use_grid else f"{name}_Optuna"
 
         with mlflow.start_run(run_name=run_name) as run:
             mlflow.log_params({
-                "model": name,
+                "model": config.get("model_name", name),
                 "search": "grid" if use_grid else "optuna",
                 "train_rows": len(X_train),
                 "test_rows": len(X_test),
@@ -82,6 +94,7 @@ def train_models(
 
             study = None
             grid = None
+            search_started = perf_counter()
             if use_grid:
                 grid = create_grid_search(
                     config["model"], config["params_grid"], cv=cv, n_jobs=n_jobs,
@@ -89,7 +102,9 @@ def train_models(
                 grid.fit(X_train, y_train)
                 best_pipeline = grid.best_estimator_
                 mlflow.log_params(grid.best_params_)
-                mlflow.log_param("model__strategy", best_pipeline.named_steps["model"].strategy)
+                mlflow.log_param("n_candidates", len(grid.cv_results_["params"]))
+                if name == "Dummy":
+                    mlflow.log_param("model__strategy", best_pipeline.named_steps["model"].strategy)
                 cv_metrics = {
                     metric: float(grid.cv_results_[f"mean_test_{metric}"][grid.best_index_])
                     * (-1 if metric != "r2" else 1)
@@ -108,7 +123,11 @@ def train_models(
                     "timeout_seconds": timeout if timeout is not None else "none",
                 })
                 cv_metrics = study.best_trial.user_attrs
+                mlflow.log_param("n_candidates", len(study.trials))
 
+            mlflow.log_metric("search_refit_seconds", perf_counter() - search_started)
+
+            if study is not None:
                 mlflow.log_dict({
                     "direction": study.direction.name,
                     "best_trial": study.best_trial.number,
