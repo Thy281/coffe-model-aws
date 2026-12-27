@@ -26,7 +26,11 @@ def main():
         raise RuntimeError("Experimento 'CoffeeAWS' não encontrado no MLflow.")
 
     registros = {}
-    for name in ("Ridge", "RandomForest", "XGBoost", "Dummy"):
+    for name in (
+        "Ridge_Optuna", "Ridge_Grid",
+        "RandomForest_Optuna", "RandomForest_Grid",
+        "XGBoost_Optuna", "XGBoost_Grid", "Dummy",
+    ):
         runs = mlflow.search_runs(
             experiment_ids=[experiment.experiment_id],
             filter_string=f"attributes.status = 'FINISHED' AND tags.mlflow.runName = '{name}'",
