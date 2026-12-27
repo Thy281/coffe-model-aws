@@ -1,6 +1,6 @@
 # Coffee Model AWS
 
-Projeto de machine learning para estimar **horas de sono (`Sleep_Hours`)** a partir de consumo de café, características pessoais e hábitos. Compara Ridge, Random Forest e XGBoost, com rastreamento de experimentos no MLflow e envio das camadas de dados ao Amazon S3.
+Projeto de machine learning para estimar **horas de sono (`Sleep_Hours`)** a partir de consumo de café, características pessoais e hábitos. Compara Ridge, Random Forest e XGBoost com Grid Search e Optuna (TPE), usando uma baseline Dummy. Os experimentos são registrados no MLflow, e as camadas de dados podem ser enviadas ao Amazon S3.
 
 ## Fluxo do projeto
 
@@ -9,33 +9,73 @@ Bronze (CSV) → Limpeza → Silver (Parquet) → ABT Gold (Parquet)
                                               ↓
                                     Treino 80% / Teste 20%
                                               ↓
-                               Pré-processamento + GridSearchCV
+                               Pipeline + Grid / Optuna + CV
                                               ↓
                                     MLflow → Avaliação → Gráficos
 ```
 
 - **Bronze:** dados originais em `data/bronze/coffe.csv`.
-- **Silver:** remoção de duplicados, registros com valores ausentes e coluna `ID`.
-- **Gold:** tabela analítica com 14 features e a target, separada das entradas no treinamento.
+- **Silver:** remoção de duplicados, registros com valores ausentes e colunas `ID` e `Sleep_Quality`.
+- **Gold:** tabela analítica com 13 features e a target, separada das entradas no treinamento.
 - **Pré-processamento:** StandardScaler nas variáveis numéricas e OneHotEncoder nas categóricas, dentro da pipeline validada por CV.
-- **Treinamento:** busca de hiperparâmetros com cinco folds apenas nos 80% de treino. O menor MAE médio escolhe a configuração de cada modelo; o refit usa todo o treino.
+- **Treinamento:** Grid e Optuna usam as mesmas opções de hiperparâmetros e cinco folds apenas nos 80% de treino. O menor MAE médio escolhe a configuração de cada modelo; o refit usa todo o treino. O Dummy prevê a mediana aprendida no treino e passa pelos mesmos folds, sem busca de parâmetros.
 - **Avaliação:** MAE, RMSE e R² nos 20% reservados, sem ajustar o modelo nesse conjunto.
 
-## Resultados
+## Grid Search versus Optuna
 
-Rodada registrada com 10.000 registros: 8.000 para treino e 2.000 para teste.
+O Grid Search avalia todas as combinações da grade. O Optuna usa o sampler TPE para escolher novas configurações com base nos resultados anteriores, após as tentativas iniciais aleatórias. Ele não garante avaliar todas as opções nem encontrar o mesmo resultado do Grid.
 
-| Modelo | MAE de teste (horas) ↓ | RMSE de teste (horas) ↓ | R² de teste ↑ |
+No código atual, cada modelo tem versões `_Grid` e `_Optuna`. O Optuna recebe 20 tentativas por modelo; os valores permitidos são os mesmos do Grid. O Dummy tem uma única configuração. Com cinco folds:
+
+| Modelo | Configurações no Grid | Tentativas no Optuna | Ajustes nos folds: Grid / Optuna |
 | --- | ---: | ---: | ---: |
-| Ridge | **0,397980** | 0,489118 | 0,835478 |
-| Random Forest | 0,403530 | 0,490048 | 0,834852 |
-| XGBoost | 0,399065 | **0,485998** | **0,837570** |
+| Ridge | 4 | 20 | 20 / 100 |
+| Random Forest | 27 | 20 | 135 / 100 |
+| XGBoost | 45 | 20 | 225 / 100 |
 
-Ridge apresentou o menor MAE, aproximadamente **23,9 minutos**. XGBoost obteve o menor RMSE e o maior R². A diferença de MAE entre eles é de cerca de quatro segundos; esses resultados isolados não comprovam superioridade estatística.
+Cada busca também faz um ajuste final com todo o treino. As tentativas do Optuna podem repetir combinações: 20 tentativas não significam 20 configurações diferentes. Os orçamentos são distintos, portanto a comparação representa o custo das buscas configuradas, não uma vantagem universal de um algoritmo.
 
-![Comparação de MAE, RMSE e R² na validação e no teste](reports/figures/models/01_metricas_cv_teste.png)
+### Resultados da validação cruzada
 
-Veja a análise com previsões, resíduos e erros por faixa de sono no [notebook dos modelos](nootbook/eda/view_models.ipynb). A análise inicial dos dados está no [notebook exploratório](nootbook/eda/view_eda.ipynb).
+Valores da rodada mostrada no MLflow, sem `Sleep_Quality`. Cada par Grid/Optuna apresentou as mesmas métricas na precisão exibida:
+
+| Modelo | MAE CV (h) ↓ | RMSE CV (h) ↓ | R² CV ↑ | Grid: busca + refit (s) | Optuna: busca + refit (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ridge | 0,564073 | 0,738190 | 0,637105 | 0,20 | 1,06 |
+| Random Forest | 0,566597 | 0,735682 | 0,639560 | 395,08 | 274,65 |
+| XGBoost | **0,562773** | **0,732530** | **0,642652** | 50,78 | 13,15 |
+| Dummy (mediana) | 0,982788 | 1,226853 | -0,002361 | 0,07 | — |
+
+A métrica `search_refit_seconds` mede busca e treinamento final; a coluna Duration do MLflow inclui também avaliação e salvamento de artefatos. Nesta rodada, o Optuna reduziu esse tempo em aproximadamente **30% no Random Forest** e **74% no XGBoost**, com as mesmas métricas de CV. No Ridge, o Grid foi mais rápido, pois há apenas quatro opções. Métricas iguais não comprovam que os hiperparâmetros escolhidos sejam iguais.
+
+O XGBoost reduziu o MAE de CV em aproximadamente **43%** frente ao Dummy. A diferença entre XGBoost e Ridge é de cerca de cinco segundos de MAE; médias isoladas não comprovam superioridade estatística. Compare também dispersão entre folds e custo de execução. Uma única rodada não garante a mesma economia com outras sementes ou espaços de busca.
+
+## Resultados antigos, atuais e vazamento de dados
+
+A rodada histórica usava `Sleep_Quality`, além das outras entradas, para prever `Sleep_Hours`. A versão atual remove essa coluna na limpeza, na construção da ABT e na seleção das features do modelo.
+
+**Vazamento de dados** ocorre quando o treinamento usa informação que não estaria legitimamente disponível na previsão, como uma variável calculada a partir da resposta ou informação do teste utilizada para ajustar o modelo. Isso pode gerar métricas otimistas que não se sustentam no uso real.
+
+No caso de `Sleep_Quality`, existe risco se ela for derivada de `Sleep_Hours` ou só estiver disponível após o período de sono que se pretende prever. A presença de uma variável relacionada ao sono, por si só, não comprova vazamento: faltam confirmar sua origem e o momento de disponibilidade. A remoção é uma precaução; a queda das métricas não prova que houve vazamento.
+
+### Comparação histórica no teste
+
+A tabela abaixo reproduz a comparação de teste apresentada, com MAE arredondado em minutos. Ela compara rodadas com features e estratégias de busca diferentes; não isola o efeito do Optuna nem o da retirada da coluna.
+
+| Modelo | MAE antigo com `Sleep_Quality` (min) ↓ | MAE atual sem a coluna (min) ↓ | R² antigo → atual |
+| --- | ---: | ---: | ---: |
+| Ridge | 23,88 | 33,85 | 0,835 → 0,630 |
+| Random Forest | 24,21 | 34,02 | 0,835 → 0,630 |
+| XGBoost | 23,94 | 33,79 | 0,838 → 0,633 |
+| Dummy | — | 57,72 | — → -0,0003 |
+
+Mesmo com erros maiores que os históricos, o XGBoost atual reduziu o MAE de teste em aproximadamente **41,5%** frente ao Dummy. Os resultados de CV e teste são avaliações distintas e não devem ser apresentados como se fossem do mesmo conjunto.
+
+A comparação atual Grid/Optuna usa as mesmas features e apresentou métricas de CV equivalentes, portanto não sustenta atribuir a piora histórica somente ao Optuna. Para investigar a contribuição de uma feature, seria necessário um experimento controlado na validação, mantendo dados, folds e configuração comparáveis.
+
+O pré-processamento é ajustado dentro de cada fold, e o teste não participa de `fit` ou da busca. Contudo, consultar repetidamente suas métricas para escolher modelos ou alterar hiperparâmetros também compromete sua independência. Use a validação para decisões e o teste para reportar o resultado final.
+
+Os gráficos e notebooks existentes podem apontar para rodadas históricas com `Sleep_Quality`; confira os IDs de execução antes de interpretá-los como resultados atuais. Veja o [notebook dos modelos](nootbook/eda/view_models.ipynb) e o [notebook exploratório](nootbook/eda/view_eda.ipynb).
 
 ## Estrutura
 
@@ -100,7 +140,7 @@ python -m src.modeling.train
 python -m src.evaluation.run_evaluate
 ```
 
-O MLflow registra parâmetros, métricas de validação, pipelines treinadas e a tabela `previsoes_teste.json`, com valores reais, previsões e erros absolutos. A avaliação busca o treinamento concluído mais recente de cada modelo. Preserve a mesma Gold e a divisão dos dados entre treino e avaliação.
+O MLflow registra sete execuções: Ridge, Random Forest e XGBoost nas versões `_Grid` e `_Optuna`, mais `Dummy`. São salvos parâmetros, métricas `cv_*` e `test_*`, tempo `search_refit_seconds`, quantidade `n_candidates`, pipelines treinadas e a tabela `previsoes_teste.json`. Para Optuna, o histórico fica em `optuna/trials.json`. A avaliação busca a execução concluída mais recente de cada nome; preserve a mesma Gold e a divisão dos dados entre treino e avaliação, pois execuções mais recentes podem pertencer a rodadas diferentes.
 
 ### 5. Explorar os resultados
 
@@ -111,7 +151,7 @@ jupyter lab
 
 Selecione o kernel da `.venv` para executar os notebooks. Os gráficos são salvos em `reports/figures/models/`.
 
-**A análise dos modelos aponta para IDs fixos da rodada apresentada acima.** Para analisar novos treinamentos, atualize o dicionário `RUNS` em [02_exploration.py](nootbook/02_exploration.py). O script lê os registros locais do MLflow quando disponíveis; caso contrário, consulta o servidor.
+**A análise dos modelos aponta para IDs fixos de uma rodada histórica.** Para analisar novos treinamentos, atualize o dicionário `RUNS` em [02_exploration.py](nootbook/02_exploration.py). O script lê os registros locais do MLflow quando disponíveis; caso contrário, consulta o servidor.
 
 ## Amazon S3
 
@@ -148,4 +188,4 @@ A captura comprova a consulta à tabela Gold, mas não mostra como as tabelas fo
 
 ## Limites da análise
 
-Os resultados representam associações, não demonstram que café causa alterações no sono. A feature `Sleep_Quality` exige verificar se estaria disponível no momento da previsão e se não deriva da target. A divisão aleatória e as métricas desta rodada não garantem desempenho em outra população ou período.
+Os resultados representam associações, não demonstram que café causa alterações no sono. `Sleep_Quality` foi retirada do fluxo atual por risco de vazamento; sua origem e disponibilidade ainda precisam ser verificadas para concluir se as métricas históricas estavam contaminadas. A origem e a licença do dataset também precisam ser documentadas. A divisão aleatória e as métricas destas rodadas não garantem desempenho em outra população ou período.
