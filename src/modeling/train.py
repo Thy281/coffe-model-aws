@@ -21,19 +21,18 @@ from sklearn.metrics import (
     root_mean_squared_error,
 )
 
-from src.features.build_abt import TARGET
 from src.modeling.pipeline.pipeline import (
     create_grid_search,
-    create_pipeline,
-    get_features,
+    run_optuna,
     get_models,
 )
-from src.modeling.pipeline.preprocessed import create_preprocessed, load_gold
+from src.modeling.pipeline.preprocessed import load_gold
 from src.modeling.pipeline.split import split_dataset
 
 # %%
 
-def main(tracking_uri="http://127.0.0.1:5000", experiment_name="CoffeeAWS"):
+def main(tracking_uri="http://127.0.0.1:5000", experiment_name="CoffeeAWS",
+         n_trials=20, cv=5, n_jobs=2, timeout=None):
     df = load_gold()
     X_train, X_test, y_train, y_test = split_dataset(df)
 
@@ -47,11 +46,18 @@ def main(tracking_uri="http://127.0.0.1:5000", experiment_name="CoffeeAWS"):
         y_test,
         tracking_uri=tracking_uri,
         experiment_name=experiment_name,
+        n_trials=n_trials, cv=cv, n_jobs=n_jobs, timeout=timeout,
     )
 
 # %%
 
-def train_models(X_train, y_train, X_test, y_test, tracking_uri="http://127.0.0.1:5000", experiment_name="CoffeeAWS"):
+def train_models(
+        X_train, y_train, X_test, y_test,
+        tracking_uri="http://127.0.0.1:5000",
+        experiment_name="CoffeeAWS",
+        n_trials=20, cv=5, n_jobs=2, timeout=None
+):
+
     if tracking_uri is not None:
         mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(experiment_name)
@@ -61,31 +67,73 @@ def train_models(X_train, y_train, X_test, y_test, tracking_uri="http://127.0.0.
 
     for name, config in models.items():
         run_name = f"{name}"
+        use_grid = "params_grid" in config
 
         with mlflow.start_run(run_name=run_name) as run:
-            grid = create_grid_search(
-                config["model"],
-                config["params"],
-            )
-
             mlflow.log_params({
                 "model": name,
+                "search": "grid" if use_grid else "optuna",
                 "train_rows": len(X_train),
-                "refit": "mae"
+                "test_rows": len(X_test),
+                "selection_metric": "mae",
+                "cv": cv,
+                "cv_n_jobs": n_jobs,
             })
 
-            grid.fit(X_train, y_train)
-            mlflow.log_params(grid.best_params_)
+            study = None
+            grid = None
+            if use_grid:
+                grid = create_grid_search(
+                    config["model"], config["params_grid"], cv=cv, n_jobs=n_jobs,
+                )
+                grid.fit(X_train, y_train)
+                best_pipeline = grid.best_estimator_
+                mlflow.log_params(grid.best_params_)
+                mlflow.log_param("model__strategy", best_pipeline.named_steps["model"].strategy)
+                cv_metrics = {
+                    metric: float(grid.cv_results_[f"mean_test_{metric}"][grid.best_index_])
+                    * (-1 if metric != "r2" else 1)
+                    for metric in ("mae", "rmse", "r2")
+                }
+            else:
+                study, best_pipeline = run_optuna(
+                    config["model"], config["params"], X_train, y_train,
+                    n_trials=n_trials, cv=cv, n_jobs=n_jobs, timeout=timeout,
+                )
+                mlflow.log_params(study.best_params)
+                mlflow.log_params({
+                    "n_trials_requested": n_trials,
+                    "n_trials_executed": len(study.trials),
+                    "sampler_seed": 42,
+                    "timeout_seconds": timeout if timeout is not None else "none",
+                })
+                cv_metrics = study.best_trial.user_attrs
+
+                mlflow.log_dict({
+                    "direction": study.direction.name,
+                    "best_trial": study.best_trial.number,
+                    "trials": [
+                        {
+                            "number": trial.number,
+                            "state": trial.state.name,
+                            "value": trial.value,
+                            "params": trial.params,
+                            "metrics": trial.user_attrs,
+                        }
+                        for trial in study.trials
+                    ],
+                }, "optuna/trials.json")
 
             for metric in ("mae", "rmse", "r2"):
-                score = float(grid.cv_results_[f"mean_test_{metric}"][grid.best_index_])
-                if metric in ("mae", "rmse"):
-                    score = -score
-
                 metric_name = f"cv_{metric}_hours" if metric != "r2" else "cv_r2"
-                mlflow.log_metric(metric_name, score)
+                mlflow.log_metric(metric_name, cv_metrics[metric])
 
-            y_pred = grid.best_estimator_.predict(X_test)
+            y_pred = best_pipeline.predict(X_test)
+            mlflow.log_metrics({
+                "test_mae_hours": float(mean_absolute_error(y_test, y_pred)),
+                "test_rmse_hours": float(root_mean_squared_error(y_test, y_pred)),
+                "test_r2": float(r2_score(y_test, y_pred)),
+            })
 
             mlflow.log_table(
                 data={
@@ -98,17 +146,21 @@ def train_models(X_train, y_train, X_test, y_test, tracking_uri="http://127.0.0.
             )
 
             mlflow.sklearn.log_model(
-                sk_model=grid.best_estimator_,
+                sk_model=best_pipeline,
+                signature=infer_signature(X_test, y_pred),
+                input_example=X_train.head(5),
                 name="model",
                 serialization_format="cloudpickle"
             )
 
             results[run_name] = {
+                "study": study,
                 "grid": grid,
+                "model": best_pipeline,
                 "run_id": run.info.run_id
             }
 
-            print(f"{run_name}: MAE de validação = {-grid.best_score_:.4f} horas")
+            print(f"{run_name}: MAE de validação = {cv_metrics['mae']:.4f} horas")
 
     return results
 
