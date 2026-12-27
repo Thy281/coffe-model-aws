@@ -21,7 +21,7 @@ def create_preprocessed():
     numeric_features, categorical_features = get_features()
 
     numeric_pipeline = Pipeline([
-        ("imputer", StandardScaler())
+        ("scaler", StandardScaler())
     ])
 
     categorical_pipeline = Pipeline([
