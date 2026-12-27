@@ -30,7 +30,6 @@ def select_features(df):
         "Country",
         "Coffee_Intake",
         "Caffeine_mg",
-        "Sleep_Quality",
         "BMI",
         "Heart_Rate",
         "Stress_Level",

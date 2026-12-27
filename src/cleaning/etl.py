@@ -38,7 +38,7 @@ def main():
 
     df = drop_duplicates(df)
     df = drop_missing_values(df)
-    df = df.drop(columns=["ID"])
+    df = df.drop(columns=["ID", "Sleep_Quality"])
 
     output_path = save_silver(df)
     print("Dimensões finais:", df.shape)

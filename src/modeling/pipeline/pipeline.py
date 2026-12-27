@@ -49,7 +49,6 @@ def get_features():
     categorical_features = [
         "Gender",
         "Country",
-        "Sleep_Quality",
         "Stress_Level",
         "Health_Issues",
         "Occupation",
