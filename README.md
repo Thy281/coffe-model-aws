@@ -75,7 +75,7 @@ A comparação atual Grid/Optuna usa as mesmas features e apresentou métricas d
 
 O pré-processamento é ajustado dentro de cada fold, e o teste não participa de `fit` ou da busca. Contudo, consultar repetidamente suas métricas para escolher modelos ou alterar hiperparâmetros também compromete sua independência. Use a validação para decisões e o teste para reportar o resultado final.
 
-Os gráficos e notebooks existentes podem apontar para rodadas históricas com `Sleep_Quality`; confira os IDs de execução antes de interpretá-los como resultados atuais. Veja o [notebook dos modelos](nootbook/eda/view_models.ipynb) e o [notebook exploratório](nootbook/eda/view_eda.ipynb).
+O notebook dos modelos e os gráficos foram atualizados para as sete execuções atuais, sem `Sleep_Quality`. A EDA exploratória continua descrevendo a Bronze original; confira os IDs fixos antes de comparar com novas rodadas. Veja o [notebook dos modelos](nootbook/eda/view_models.ipynb) e o [notebook exploratório](nootbook/eda/view_eda.ipynb).
 
 ## Estrutura
 
@@ -151,7 +151,7 @@ jupyter lab
 
 Selecione o kernel da `.venv` para executar os notebooks. Os gráficos são salvos em `reports/figures/models/`.
 
-**A análise dos modelos aponta para IDs fixos de uma rodada histórica.** Para analisar novos treinamentos, atualize o dicionário `RUNS` em [02_exploration.py](nootbook/02_exploration.py). O script lê os registros locais do MLflow quando disponíveis; caso contrário, consulta o servidor.
+**A análise dos modelos aponta para IDs fixos das sete execuções atuais, com saídas salvas no notebook.** Para analisar novos treinamentos, atualize o dicionário `RUNS` em [02_exploration.py](nootbook/02_exploration.py). O script lê os registros locais do MLflow quando disponíveis; caso contrário, consulta o servidor.
 
 ## Amazon S3
 
