@@ -15,20 +15,20 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_PATH = PROJECT_ROOT / "reports" / "figures" / "models"
 TRACKING_URI = "http://127.0.0.1:5000"
-RUNS = {
-    "Ridge": {
-        "training": "0682a0e59a9e492dbc45b23a659fdb06",
-        "evaluation": "88d37fe9f2e34bea8e44791d7d3a14a9",
-    },
-    "RandomForest": {
-        "training": "f6e06f03baa9405292ff8c38152551d3",
-        "evaluation": "5831a4434c2545798f094fa3fba441bf",
-    },
-    "XGBoost": {
-        "training": "efe72a16921d4acbb62ce50171025bef",
-        "evaluation": "6ed6fdab6ebb4f1ca1c0dfb8b06755da",
-    },
-}
+RUNS = {'Ridge_Optuna': {'training': '988ac91a0c3c47398b073baf6d794b3c',
+                  'evaluation': '988ac91a0c3c47398b073baf6d794b3c'},
+ 'Ridge_Grid': {'training': '74d07c4fe11e43a0922d31b63477f49e',
+                'evaluation': '74d07c4fe11e43a0922d31b63477f49e'},
+ 'RandomForest_Optuna': {'training': '64d0d4b406ba43d683b764e91b730e04',
+                         'evaluation': '64d0d4b406ba43d683b764e91b730e04'},
+ 'RandomForest_Grid': {'training': '4b9f16ed50734bb895f272d36ddb6d66',
+                       'evaluation': '4b9f16ed50734bb895f272d36ddb6d66'},
+ 'XGBoost_Optuna': {'training': 'a2b98098bec747e4b4a363f91bf5c8a4',
+                    'evaluation': 'a2b98098bec747e4b4a363f91bf5c8a4'},
+ 'XGBoost_Grid': {'training': '9be6ca72ce66477e9e3eee0b9a3ce3a1',
+                  'evaluation': '9be6ca72ce66477e9e3eee0b9a3ce3a1'},
+ 'Dummy': {'training': 'f6eb48ec438e4ab791e06624df18417f',
+           'evaluation': 'f6eb48ec438e4ab791e06624df18417f'}}
 
 
 def load_results():
@@ -109,7 +109,7 @@ def save_figure(fig, name):
 
 
 def plot_metrics(metrics):
-    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
+    fig, axes = plt.subplots(1, 3, figsize=(21, 6))
     for ax, metric, title in zip(
         axes,
         ["mae_hours", "rmse_hours", "r2"],
@@ -119,13 +119,14 @@ def plot_metrics(metrics):
         for container in ax.containers:
             ax.bar_label(container, fmt="%.4f", fontsize=8, padding=3)
         ax.set(title=title, xlabel="Modelo", ylabel="Horas" if metric != "r2" else "R²")
-        ax.set_ylim(0, 1 if metric == "r2" else metrics[metric].max() * 1.2)
-        ax.tick_params(axis="x", rotation=15)
+        ax.set_ylim(min(-0.05, metrics[metric].min() * 1.2), 1) if metric == "r2" else ax.set_ylim(0, metrics[metric].max() * 1.2)
+        ax.tick_params(axis="x", rotation=45)
     save_figure(fig, "01_metricas_cv_teste")
 
 
 def plot_predictions(predictions):
-    fig, axes = plt.subplots(1, 3, figsize=(16, 5), sharex=True, sharey=True)
+    fig, axes = plt.subplots(2, 4, figsize=(20, 10), sharex=True, sharey=True)
+    axes = axes.ravel()
     low = predictions[["sono_real_horas", "sono_previsto_horas"]].min().min()
     high = predictions[["sono_real_horas", "sono_previsto_horas"]].max().max()
     for ax, name in zip(axes, RUNS):
@@ -134,6 +135,8 @@ def plot_predictions(predictions):
         ax.plot([low, high], [low, high], "r--", label="Previsão perfeita")
         ax.set(title=f"{name}: real × previsto", xlabel="Sono real (horas)", ylabel="Sono previsto (horas)")
         ax.legend()
+    for ax in axes[len(RUNS):]:
+        ax.set_visible(False)
     save_figure(fig, "02_real_previsto")
 
 
@@ -144,6 +147,7 @@ def plot_errors(predictions):
     axes[0].set(title="Distribuição dos resíduos no teste", xlabel="Real − previsto (horas)", ylabel="Densidade")
     sns.boxplot(data=predictions, x="modelo", y="erro_absoluto_horas", ax=axes[1])
     axes[1].set(title="Dispersão dos erros absolutos no teste", xlabel="Modelo", ylabel="Erro absoluto (horas)")
+    axes[1].tick_params(axis="x", rotation=45)
     save_figure(fig, "03_distribuicao_erros")
 
 
@@ -163,11 +167,56 @@ def plot_sleep_groups(predictions):
     return summary
 
 
+def load_search_results():
+    rows = []
+    database = PROJECT_ROOT / "mlflow.db"
+    client = None if database.is_file() else MlflowClient(tracking_uri=TRACKING_URI)
+    for name, ids in RUNS.items():
+        run_id = ids["training"]
+        if client is None:
+            with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+                metrics = dict(connection.execute(
+                    "SELECT key, value FROM latest_metrics WHERE run_uuid = ?", (run_id,)
+                ).fetchall())
+                params = dict(connection.execute(
+                    "SELECT key, value FROM params WHERE run_uuid = ?", (run_id,)
+                ).fetchall())
+        else:
+            run = client.get_run(run_id)
+            metrics, params = run.data.metrics, run.data.params
+        rows.append({
+            "execucao": name,
+            "modelo": params["model"],
+            "busca": params["search"],
+            "configuracoes_avaliadas": int(params["n_candidates"]),
+            "cv_mae_hours": metrics["cv_mae_hours"],
+            "search_refit_seconds": metrics["search_refit_seconds"],
+            "run_id": run_id,
+        })
+    return pd.DataFrame(rows)
+
+
+def plot_search_times(search_results):
+    frame = search_results.loc[search_results.modelo != "Dummy"]
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+    for ax, name in zip(axes, ("Ridge", "RandomForest", "XGBoost")):
+        subset = frame.loc[frame.modelo == name]
+        sns.barplot(data=subset, x="busca", y="search_refit_seconds", ax=ax)
+        for container in ax.containers:
+            ax.bar_label(container, fmt="%.2f", padding=3)
+        ax.set(title=name, xlabel="Busca", ylabel="Busca + refit (segundos)")
+        ax.set_ylim(0, subset.search_refit_seconds.max() * 1.2)
+    save_figure(fig, "05_tempo_grid_optuna")
+
+
 def main():
     sns.set_theme(style="whitegrid", palette="Set2")
     metrics, predictions = load_results()
     print(metrics.to_string(index=False))
     plot_metrics(metrics)
+    search_results = load_search_results()
+    print(search_results.to_string(index=False))
+    plot_search_times(search_results)
     plot_predictions(predictions)
     plot_errors(predictions)
     summary = plot_sleep_groups(predictions)
